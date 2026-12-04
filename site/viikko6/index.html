@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Week 6 – Docker, DNS and HTTPS</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px;
+               line-height: 1.6; background: #eef3ec; color: #1c2a1f; }
+        h1, h2 { color: #2d5a35; }
+        h1 { font-family: "Courier New", monospace; }
+        section { margin: 24px 0; padding: 24px; background: white; border-radius: 12px; border-left: 5px solid #6a9f6f; }
+        code { background: #e3e9e0; padding: 2px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+        pre { background: #1c2a1f; color: #e3e9e0; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.85em; }
+        pre code { background: none; padding: 0; }
+        img { max-width: 100%; border-radius: 6px; border: 1px solid #c9d6c6; }
+        table { border-collapse: collapse; width: 100%; }
+        th, td { border: 1px solid #c9d6c6; padding: 8px; text-align: left; vertical-align: top; }
+        th { background: #dcebd8; }
+        .table-container { overflow-x: auto; }
+        a { color: #1f6b3a; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>Week 6: Docker, DNS and HTTPS</h1>
+        <p>Done on my Hetzner server (dev-kalle, 46.62.229.94), the same one that runs my earlier weeks.
+           I don't use CSC Pouta, so I used Hetzner's own DNS name where the task mentions the Pouta <code>fip-…</code> name.</p>
+        <ul>
+            <li>Search engine: <a href="http://46.62.229.94/salainenhakukone/">http://46.62.229.94/salainenhakukone</a></li>
+            <li>HTTPS site: <a href="https://srv062.dyn.oulu.net/">https://srv062.dyn.oulu.net</a>
+                (also <a href="http://srv062.dyn.oulu.net/">http://srv062.dyn.oulu.net</a>)</li>
+            <li>HTTP site: <a href="http://static.94.229.62.46.clients.your-server.de/">http://static.94.229.62.46.clients.your-server.de</a></li>
+            <li>GitHub: <a href="https://github.com/Keilwii/linux-week6">github.com/Keilwii/linux-week6</a></li>
+        </ul>
+    </header>
+
+    <section>
+        <h2>Task A: SearXNG in Docker</h2>
+        <p>I installed Docker from Ubuntu's <code>docker.io</code> package, pulled <code>searxng/searxng:latest</code> and started it:</p>
+<pre><code>sudo apt install docker.io
+sudo systemctl enable --now docker
+sudo docker pull searxng/searxng:latest
+sudo docker run -d --name searxng --restart unless-stopped \
+    -p 127.0.0.1:8080:8080 \
+    -v /opt/searxng/config:/etc/searxng \
+    -e SEARXNG_BASE_URL=http://46.62.229.94/salainenhakukone/ \
+    searxng/searxng:latest</code></pre>
+        <p>
+            <code>-p 127.0.0.1:8080:8080</code> makes Docker start <code>docker-proxy</code>, which listens on port 8080 on
+            localhost only and forwards to the container. I didn't publish it on all interfaces, because Docker's own
+            iptables rules skip ufw, and port 8080 would then be open to the internet. Now the container can only be reached
+            through nginx. <code>--restart unless-stopped</code> and the enabled docker service start it again after a reboot.
+            The settings, with a random secret key made by the image on first start, are in <code>/opt/searxng/config</code>.
+        </p>
+        <p><code>docker ps</code> and <code>docker stats</code> with the container running:</p>
+        <p><img src="docker-ps-stats.png" alt="docker ps and docker stats output showing the searxng container up, 127.0.0.1:8080->8080/tcp, about 98 MiB memory"></p>
+
+        <h3>Reverse proxy</h3>
+        <p>
+            My existing nginx site got one more include line, <code>include snippets/viikko6.conf;</code>, the same way as week 5.
+            The snippet:
+        </p>
+<pre><code>location = /salainenhakukone {
+    return 301 /salainenhakukone/;
+}
+location /salainenhakukone/ {
+    proxy_pass http://127.0.0.1:8080/;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Script-Name     /salainenhakukone;
+}</code></pre>
+        <p>
+            The <code>/</code> at the end of <code>proxy_pass</code> removes the prefix, so the container gets <code>/search</code>
+            and not <code>/salainenhakukone/search</code>. <code>SEARXNG_BASE_URL</code> makes SearXNG put the prefix back in its
+            links, so the CSS, JavaScript and the search form work under the sub-path.
+        </p>
+    </section>
+
+    <section>
+        <h2>Task B: DNS name, HTTPS and two virtual hosts</h2>
+        <h3>DNS</h3>
+        <p>I reserved <code>srv062</code> in the course list and pointed it to my IP with Hurricane Electric's dynamic DNS
+           (the password is not shown here):</p>
+<pre><code>$ curl "https://dyn.dns.he.net/nic/update" -d "hostname=srv062.dyn.oulu.net" -d "password=…" -d "myip=46.62.229.94"
+good 46.62.229.94
+
+$ dig +short srv062.dyn.oulu.net
+46.62.229.94</code></pre>
+        <p>The second name comes from Hetzner. Every Hetzner IP has a reverse DNS name that also works forward,
+           like the <code>fip-…kaj.poutavm.fi</code> names in Pouta:</p>
+<pre><code>$ dig +short -x 46.62.229.94
+static.94.229.62.46.clients.your-server.de.
+$ dig +short static.94.229.62.46.clients.your-server.de
+46.62.229.94</code></pre>
+
+        <h3>Certificate</h3>
+        <p>
+            The course <code>*.dyn.oulu.net</code> wildcard certificate (Let's Encrypt, valid until 23 Feb 2027) is in
+            <code>/etc/ssl/dyn.oulu.net/</code>: <code>fullchain.pem</code> 644 and <code>privkey.key</code> root:root 600.
+            The private key is not in GitHub. Port 443 is allowed in ufw.
+        </p>
+
+        <h3>Virtual hosts</h3>
+        <p>One nginx, three <code>server</code> blocks chosen by the <code>Host</code> name:</p>
+        <div class="table-container">
+        <table>
+            <thead><tr><th>Name</th><th>Ports</th><th>Document root</th><th>Config</th></tr></thead>
+            <tbody>
+                <tr><td><code>srv062.dyn.oulu.net</code></td><td>80 and 443 (HTTPS)</td><td><code>/var/www/srv062</code></td><td><code>sites-available/srv062</code></td></tr>
+                <tr><td><code>static.94.229.62.46.clients.your-server.de</code></td><td>80 only</td><td><code>/var/www/hetzner-name</code></td><td><code>sites-available/hetzner-name</code></td></tr>
+                <tr><td>plain IP (default_server)</td><td>80</td><td><code>/var/www/week-1</code></td><td><code>sites-available/week-1</code>, earlier weeks + this page</td></tr>
+            </tbody>
+        </table>
+        </div>
+<pre><code>server {
+    listen 80;
+    listen 443 ssl;
+    http2 on;
+    server_name srv062.dyn.oulu.net;
+    ssl_certificate     /etc/ssl/dyn.oulu.net/fullchain.pem;
+    ssl_certificate_key /etc/ssl/dyn.oulu.net/privkey.key;
+    root /var/www/srv062;
+}
+
+server {
+    listen 80;
+    server_name static.94.229.62.46.clients.your-server.de;
+    root /var/www/hetzner-name;
+}</code></pre>
+        <p>The two names show different pages: a blue page that says if you came over HTTP or HTTPS, and a beige plain HTTP page.</p>
+    </section>
+
+    <section>
+        <h2>Test results (2026-12-04)</h2>
+        <div class="table-container">
+        <table>
+            <thead><tr><th>Test</th><th>Result</th></tr></thead>
+            <tbody>
+                <tr><td>http://46.62.229.94/salainenhakukone/</td><td>200, SearXNG page with styles, search for "linux" works</td></tr>
+                <tr><td>Port 8080 from the internet</td><td>closed, docker-proxy listens on 127.0.0.1:8080 only</td></tr>
+                <tr><td>http://srv062.dyn.oulu.net/</td><td>200, page "srv062.dyn.oulu.net"</td></tr>
+                <tr><td>https://srv062.dyn.oulu.net/</td><td>200, certificate <code>CN=*.dyn.oulu.net</code>, <code>Verify return code: 0 (ok)</code></td></tr>
+                <tr><td>http://static.94.229.62.46.clients.your-server.de/</td><td>200, different page "Hetzner name – HTTP site"</td></tr>
+                <tr><td>Earlier weeks (/, /viikko2/, /viikko3/, /viikko5/)</td><td>200, still work</td></tr>
+            </tbody>
+        </table>
+        </div>
+    </section>
+
+    <section>
+        <h2>What I learned</h2>
+        <p>
+            A Docker port published with plain <code>-p 8080:8080</code> would have been open to the whole internet even though
+            ufw only allows 22, 80 and 443. Docker writes its own iptables rules that come before ufw's. Binding it to
+            <code>127.0.0.1</code> fixes that, and nginx is the only way in.
+        </p>
+    </section>
+</body>
+</html>
